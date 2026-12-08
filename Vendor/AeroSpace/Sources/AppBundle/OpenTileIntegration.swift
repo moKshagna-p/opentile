@@ -182,6 +182,47 @@ extension CmdResult {
     terminationHandler?.beforeTermination()
 }
 
+@MainActor public func openTileIsScrolling() -> Bool { focus.workspace.usesOpenTileScrolling }
+
+@MainActor public func openTileScrollingLayoutSelected() -> Bool { focus.workspace.openTileScrolling }
+
+@MainActor @discardableResult public func toggleOpenTileScrollingLayout() throws -> Bool {
+    guard AXIsProcessTrusted(), TrayMenuModel.shared.isEnabled else {
+        throw OpenTileCommandFailure(message: "Enable the window manager and allow Accessibility to use scrolling tiling.")
+    }
+    let workspace = focus.workspace
+    let selection = !workspace.openTileScrolling
+    if selection && monitors.count != 1 {
+        throw OpenTileCommandFailure(message: "Scrolling tiling is available with one active display.")
+    }
+    workspace.openTileScrollingOverride = selection == Workspace.openTileScrollingByDefault ? nil : selection
+    workspace.reconcileOpenTileScrollingRoot()
+    ScrollingTiles.shared.clear(workspace)
+    scheduleCancellableCompleteRefreshSession(.menuBarButton, optimisticallyPreLayoutWorkspaces: true)
+    return workspace.openTileScrolling
+}
+
+@MainActor public func refreshOpenTileScrollingForDisplayChange() {
+    ScrollingTiles.shared.reset()
+    scheduleCancellableCompleteRefreshSession(.menuBarButton)
+}
+
+@MainActor public func scrollOpenTileLayout(by delta: CGFloat, phased: Bool) -> Bool {
+    ScrollingTiles.shared.scroll(by: delta, phased: phased)
+}
+
+@MainActor public func finishOpenTileScrolling(cancelled: Bool) {
+    ScrollingTiles.shared.finishInput(cancelled: cancelled)
+}
+
+@MainActor public func cancelOpenTileScrolling() {
+    ScrollingTiles.shared.cancelInput()
+}
+
+@MainActor public func openTileIsWindowParked(_ id: UInt32) -> Bool {
+    ScrollingTiles.shared.isParked(id)
+}
+
 @MainActor public func openTileConfigURL() throws -> URL {
     switch findCustomConfigUrl() {
     case .file(let url): return url

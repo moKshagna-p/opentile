@@ -20,7 +20,6 @@ struct TileResizeMotion {
 @MainActor
 final class TileResizeAnimator {
     static let shared = TileResizeAnimator()
-    private var pending: [UInt32: (frame: CGRect, time: TimeInterval)] = [:]
     private var motions: [UInt32: TileResizeMotion] = [:]
     private var ticker: Task<Void, Never>?
     private var deferredRefresh: RefreshSessionEvent?
@@ -44,40 +43,16 @@ final class TileResizeAnimator {
         startTicker()
     }
 
-    func prepare(_ windows: [Window]) {
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        for window in windows {
-            guard let rect = window.lastAppliedLayoutPhysicalRect else { continue }
-            let frame = motions[window.windowId]?.frame(at: now)
-                ?? CGRect(origin: rect.topLeftCorner, size: rect.size)
-            pending[window.windowId] = (frame, now)
-        }
-    }
-
-    /// Identical refreshes preserve an animation; unrelated moves interrupt it.
-    func apply(_ window: MacWindow, _ point: CGPoint?, _ size: CGSize?) -> Bool {
-        let id = window.windowId
-        guard let point, let size,
-              TrayMenuModel.shared.isEnabled,
-              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            cancel(id)
-            return false
-        }
-        let target = CGRect(origin: point, size: size)
-        let now = ProcessInfo.processInfo.systemUptime
-        if let prepared = pending.removeValue(forKey: id), now - prepared.time < 0.5,
-           prepared.frame != target {
-            schedule(id, from: prepared.frame, to: target, at: prepared.time)
-            return true
-        }
+    func animateResize(_ id: UInt32, from previous: CGRect?, to target: CGRect, at time: TimeInterval) -> Bool {
         if motions[id]?.to == target { return true }
-        cancel(id)
-        return false
+        guard let previous, previous.size != target.size else { return false }
+        let current = motions[id]?.frame(at: time) ?? previous
+        guard current != target else { return false }
+        schedule(id, from: current, to: target, at: time)
+        return true
     }
 
     func cancel(_ id: UInt32) {
-        pending.removeValue(forKey: id)
         motions.removeValue(forKey: id)
         if motions.isEmpty { ticker?.cancel(); ticker = nil }
         refreshIfIdle()
@@ -86,7 +61,6 @@ final class TileResizeAnimator {
     func cancelAll() {
         ticker?.cancel()
         ticker = nil
-        pending.removeAll()
         motions.removeAll()
         deferredRefresh = nil // Shutdown must not queue more engine work.
     }

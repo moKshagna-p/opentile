@@ -35,6 +35,10 @@ final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
     nonisolated private let nameLogicalSegments: StringLogicalSegments
     /// `assignedMonitorPoint` must be interpreted only when the workspace is invisible
     fileprivate var assignedMonitorPoint: CGPoint? = nil
+    @MainActor static var openTileScrollingByDefault = false
+    var openTileScrollingPreviousLayout: (orientation: Orientation, layout: Layout)?
+    var openTileScrollingOverride: Bool?
+    @MainActor var openTileScrolling: Bool { openTileScrollingOverride ?? Self.openTileScrollingByDefault }
 
     @MainActor
     private init(_ name: String) {
@@ -87,6 +91,7 @@ final class Workspace: TreeNode, NonLeafTreeNodeObject, Hashable, Comparable {
         }
         workspaceNameToWorkspace = workspaceNameToWorkspace.filter { (_, workspace: Workspace) in
             config.persistentWorkspaces.contains(workspace.name) ||
+                workspace.openTileScrollingOverride != nil ||
                 !workspace.isEffectivelyEmpty ||
                 workspace.isVisible ||
                 workspace.name == focus.workspace.name

@@ -61,5 +61,7 @@ extension Rect {
 
     var size: CGSize { CGSize(width: width, height: height) }
 
+    var cgFrame: CGRect { CGRect(origin: topLeftCorner, size: size) }
+
     func getDimension(_ orientation: Orientation) -> CGFloat { orientation == .h ? width : height }
 }

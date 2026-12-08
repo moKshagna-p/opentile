@@ -33,7 +33,8 @@ final class Outline {
             label.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -20)
         ])
     }
-    func show(_ rect: CGRect, text: String, color: NSColor? = nil) {
+    func show(_ rect: CGRect, text: String, color: NSColor? = nil, bordered: Bool = true) {
+        panel.contentView?.layer?.borderWidth = bordered ? 3 : 0
         if let color {
             panel.contentView?.layer?.borderColor = color.cgColor
             panel.contentView?.layer?.backgroundColor = color.withAlphaComponent(0.12).cgColor
@@ -47,6 +48,7 @@ final class Outline {
     func hide() { panel.orderOut(nil) }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @MainActor private lazy var appUpdater = AppUpdater()
     @MainActor private lazy var splitMenuBar = SplitMenuBar()
@@ -59,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let appDrawing = WorkspaceDrawing(apps: true)
     private var appDrawingOwnedFrames = false
     @MainActor private lazy var workspaceTransition = WorkspaceTransition()
+    @MainActor private lazy var tileScroll = TileScrollInput()
     private var recognizer = GestureRecognizer()
     private let aerospace = AeroSpace()
     private let polling = GesturePolling()
@@ -68,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private var toggleItem: NSMenuItem!
     private var statusItem: NSMenuItem!
+    private var scrollingItem: NSMenuItem!
     private let gestureActivation = GestureActivation()
     private var enabled: Bool { gestureActivation.isEnabled }
     private var committing = false {
@@ -116,7 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
-        initAppBundle(promptForAccessibility: false)
+        initAppBundle(promptForAccessibility: false, scrollingByDefault: true) { [weak self] in
+            _ = self?.tileScroll.start()
+        }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "OpenTile")
         item.button?.imagePosition = .imageLeading
@@ -129,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.delegate = self
         let workspaces = NSMenuItem(title: "Workspaces", action: nil, keyEquivalent: "")
         let workspaceMenu = NSMenu(title: "Workspaces")
         workspaceMenu.delegate = self
@@ -139,6 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         toggleItem = menu.addItem(withTitle: "Enable Gestures", action: #selector(toggle), keyEquivalent: "")
         toggleItem.target = self
+        scrollingItem = menu.addItem(withTitle: "Scrolling Tiling", action: #selector(toggleScrolling), keyEquivalent: "")
+        scrollingItem.target = self
+        scrollingItem.toolTip = "Hold Control–Command and scroll horizontally to slide windows"
+        tileScroll.canScroll = { [weak self] in
+            guard let self else { return false }
+            return !self.committing && self.snapshot == nil && !self.readingWorkspace
+                && !self.phoneGesture && !self.drawing.needsPolling && !self.appDrawing.needsPolling
+        }
         phonePad.install(in: menu)
         phonePad.onEvent = { [weak self] in self?.handlePhone($0) }
         phonePad.onStatus = { [weak self] in self?.status($0) }
@@ -211,6 +226,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggle() {
         if enabled { disable(rememberPause: true); return }
         enableGestures()
+    }
+
+    @MainActor @objc private func toggleScrolling() {
+        guard let scrollingItem, !committing else { return }
+        cancel()
+        do {
+            let scrolling = try toggleOpenTileScrollingLayout()
+            if scrolling { _ = tileScroll.start() }
+            scrollingItem.state = scrolling ? .on : .off
+            status(scrolling ? "Hold Control–Command and swipe left or right with two fingers" : "Scrolling tiling off")
+        } catch {
+            status(error.localizedDescription)
+        }
     }
 
     private func enableGestures() {
@@ -303,6 +331,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func begin(_ point: CGPoint, resize: Bool = false) {
         guard !committing else { return }
+        if openTileIsScrolling(), TileScrollInput.matches(NSEvent.modifierFlags) { return }
+        tileScroll.cancel()
         generation += 1
         let token = generation
         resizing = resize
@@ -341,12 +371,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                          y: snapshot.source.frame.midY - (point.y - origin.y) * screen.height * 2)
         let rect = CGRect(x: cursor.x - snapshot.source.frame.width / 2, y: cursor.y - snapshot.source.frame.height / 2,
                           width: snapshot.source.frame.width, height: snapshot.source.frame.height)
-        ghost.show(rect, text: "Center to swap · Edge to insert · Esc to cancel")
+        let bordered = !openTileIsScrolling()
+        ghost.show(rect, text: "Center to swap · Edge to insert · Esc to cancel", bordered: bordered)
         destination = snapshot.targets.compactMap { target in DropAction.hitTest(cursor, in: target.frame).map { (target, $0) } }.first
         if let (target, action) = destination {
             switch action {
-            case .swap: preview.show(target.frame, text: "Swap windows · Release to exchange places", color: .systemPurple)
-            case .insert(let edge): preview.show(action.preview(in: target.frame), text: "Insert \(edge.rawValue) · OpenTile sets final size", color: .systemTeal)
+            case .swap: preview.show(target.frame, text: "Swap windows · Release to exchange places", color: .systemPurple, bordered: bordered)
+            case .insert(let edge): preview.show(action.preview(in: target.frame), text: "Insert \(edge.rawValue) · OpenTile sets final size", color: .systemTeal, bordered: bordered)
             }
         } else { preview.hide() }
     }
@@ -370,7 +401,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return left.width * left.height < right.width * right.height
         }
         let rect = bounds.map { plan.preview(constrainedTo: $0) } ?? plan.preview
-        preview.show(rect, text: "Resize \(dimension) \(amount) · Lift to apply · Esc cancels", color: .systemOrange)
+        preview.show(rect, text: "Resize \(dimension) \(amount) · Lift to apply · Esc cancels", color: .systemOrange,
+                     bordered: !openTileIsScrolling())
     }
 
     private func releaseResize() {
@@ -429,12 +461,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        for request in urls.compactMap({ WorkspaceRequest(url: $0) }) {
-            workspaceRequests.append(request)
+        for url in urls {
+            if url.absoluteString == "opentile://scrolling-tiling" {
+                toggleScrolling()
+            } else if let request = WorkspaceRequest(url: url) {
+                workspaceRequests.append(request)
+            }
         }
     }
 
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        tileScroll.cancel()
+        refreshOpenTileScrollingForDisplayChange()
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === item.menu {
+            scrollingItem.state = openTileScrollingLayoutSelected() ? .on : .off
+            scrollingItem.isEnabled = !committing
+            return
+        }
         menu.removeAllItems()
         for workspace in openTileWorkspaces() {
             let detail = workspace.windowCount == 0 ? "Empty" : workspace.applications.joined(separator: ", ")
@@ -490,6 +536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ghost.hide(); preview.hide()
     }
     private func cancel() {
+        tileScroll.cancel()
         // Escape is monitored globally; only report a cancellation that interrupted something.
         let active = snapshot != nil || readingWorkspace || phoneGesture || drawing.needsPolling || appDrawing.needsPolling
         phonePad.cancelInput()
@@ -582,6 +629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         phonePad.stop()
         wallpaperPicker.stop()
         splitMenuBar.stop()
+        tileScroll.stop()
         stopOpenTileEngine()
         bridge.stop()
         polling.stop()
@@ -591,8 +639,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.setActivationPolicy(.accessory)
-app.delegate = delegate
-app.run()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.setActivationPolicy(.accessory)
+    app.delegate = delegate
+    withExtendedLifetime(delegate) { app.run() }
+}

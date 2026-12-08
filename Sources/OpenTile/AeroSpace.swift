@@ -94,7 +94,10 @@ struct AeroSpace {
         guard let source = try await tiles(["--focused"]).first else { throw Failure(message: "Focus a tiled window first.") }
         guard ["h_tiles", "v_tiles"].contains(source.layout) else { throw Failure(message: "Use a tiled window; floating and accordion layouts are not supported yet.") }
         guard let frame = Self.frame(source) else { throw Failure(message: "Cannot read the focused window. Check Accessibility permission.") }
-        let targets = try await tiles(["--workspace", source.workspace]).filter { $0.id != source.id && ["h_tiles", "v_tiles"].contains($0.layout) }.compactMap { tile -> WindowTile? in
+        let targets = try await tiles(["--workspace", source.workspace]).filter {
+            $0.id != source.id && !openTileIsWindowParked(UInt32(exactly: $0.id) ?? 0)
+                && ["h_tiles", "v_tiles"].contains($0.layout)
+        }.compactMap { tile -> WindowTile? in
             guard let frame = Self.frame(tile) else { return nil }
             return WindowTile(tile: tile, frame: frame)
         }

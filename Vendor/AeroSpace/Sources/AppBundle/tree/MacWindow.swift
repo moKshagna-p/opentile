@@ -178,8 +178,11 @@ final class MacWindow: Window {
                 newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
 
                 setAxFrame(CGPoint(x: newX, y: newY), nil)
+            case .tiling:
+                // A parked tile has no visible frame to animate from.
+                lastAppliedLayoutPhysicalRect = nil
             case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
-                 .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation: break
+                 .macosPopupWindow, .rootTilingContainer, .shimContainerRelation: break
         }
 
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
@@ -194,7 +197,7 @@ final class MacWindow: Window {
     }
 
     @MainActor override func setAxFrame(_ topLeft: CGPoint?, _ size: CGSize?) {
-        if TileResizeAnimator.shared.apply(self, topLeft, size) { return }
+        TileResizeAnimator.shared.cancel(windowId)
         macApp.setAxFrame(windowId, topLeft, size)
     }
 
@@ -229,6 +232,11 @@ private func unbindAndGetBindingDataForNewWindow(_ windowId: UInt32, _ macApp: M
 private func unbindAndGetBindingDataForNewTilingWindow(_ workspace: Workspace, window: Window?) -> BindingData {
     window?.unbindFromParent() // It's important to unbind to get correct data from below
     let mruWindow = workspace.mostRecentWindowRecursive
+    if workspace.openTileScrolling && monitors.count == 1 {
+        let root = workspace.rootTilingContainer
+        let column = mruWindow?.parentsWithSelf.first { $0.parent === root }
+        return BindingData(parent: root, adaptiveWeight: WEIGHT_AUTO, index: column?.ownIndex.map { $0 + 1 } ?? INDEX_BIND_LAST)
+    }
     if let mruWindow, let tilingParent = mruWindow.parent as? TilingContainer {
         return BindingData(
             parent: tilingParent,

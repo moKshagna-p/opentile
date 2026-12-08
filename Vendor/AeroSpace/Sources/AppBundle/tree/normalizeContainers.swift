@@ -9,7 +9,8 @@ extension Workspace {
 
 extension TilingContainer {
     @MainActor fileprivate func unbindEmptyAndAutoFlatten() {
-        if let child = children.singleOrNil(), config.enableNormalizationFlattenContainers && (child is TilingContainer || !isRootContainer) {
+        let keepsScrollingRoot = (parent as? Workspace)?.openTileScrolling == true && monitors.count == 1
+        if let child = children.singleOrNil(), !keepsScrollingRoot, config.enableNormalizationFlattenContainers && (child is TilingContainer || !isRootContainer) {
             child.unbindFromParent()
             let mru = parent?.mostRecentChild
             let previousBinding = unbindFromParent()

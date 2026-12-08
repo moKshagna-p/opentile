@@ -55,6 +55,8 @@ extension AxUiElementMock {
             return get(Ax.fullscreenButtonAttr)?.get(Ax.enabledAttr) != true &&
                 get(Ax.closeButtonAttr)?.get(Ax.enabledAttr) == true
         }
+        // Helium's standard browser window can report a disabled fullscreen button.
+        if id == .helium && windowLevel == .normalWindow && get(Ax.modalAttr) == false { return false }
         // Heuristic: float windows without fullscreen button (such windows are not designed to be big)
         // - IntelliJ various dialogs (Rebase..., Edit commit message, Settings, Project structure)
         // - Finder copy file dialog

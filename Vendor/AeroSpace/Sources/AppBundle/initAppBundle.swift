@@ -2,7 +2,8 @@ import AppKit
 import Common
 import Foundation
 
-@MainActor public func initAppBundle(promptForAccessibility: Bool = true) {
+@MainActor public func initAppBundle(promptForAccessibility: Bool = true, scrollingByDefault: Bool = false,
+                                    onAccessibilityReady: @escaping @MainActor () -> Void = {}) {
     // Embedded hosts own onboarding; the engine only waits for their grant.
     if !promptForAccessibility { TrayMenuModel.shared.axPermissionStatus = .waiting }
     Task.startUnstructured {
@@ -12,6 +13,8 @@ import Foundation
         unsafe _isCli = false
         initServerArgs()
         await waitForAccessibilityPermission_nonCancellable()
+        Workspace.openTileScrollingByDefault = scrollingByDefault
+        onAccessibilityReady()
         if isDebug {
             interceptTermination(SIGINT)
             interceptTermination(SIGTERM)
@@ -52,6 +55,7 @@ import Foundation
 @MainActor
 private func smartLayoutAtStartup() {
     let workspace = focus.workspace
+    if workspace.openTileScrolling && monitors.count == 1 { return }
     let root = workspace.rootTilingContainer
     switch root.children.count <= 3 {
         case true: root.layout = .tiles

@@ -25,6 +25,9 @@ struct SplitCommand: Command {
                     case .opposite: parent.orientation.opposite
                 }
                 if parent.children.count == 1 {
+                    if orientation == .v, let workspace = parent.parent as? Workspace {
+                        workspace.useExplicitRootLayout()
+                    }
                     parent.changeOrientation(orientation)
                 } else {
                     let data = window.unbindFromParent()

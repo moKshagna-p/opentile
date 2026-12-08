@@ -162,12 +162,16 @@ final class MacApp: AbstractApp {
         }
     }
 
-    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
+    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?, scrolling: Bool = false) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
-        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp] window, job in
+        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp, windows] window, job in
+            let record = windows.threadGuarded[windowId]
+            let requestedSize = scrolling && record?.lastScrollingSize == size ? nil : size
+            if !scrolling || requestedSize != nil { record?.lastScrollingSize = nil }
             try disableAnimations(app: axApp.threadGuarded, job) {
-                try setFrame(window, topLeft, size, job)
+                try setFrame(window, topLeft, requestedSize, job)
             }
+            if scrolling { record?.lastScrollingSize = size }
         }
     }
 
@@ -377,6 +381,8 @@ final class MacApp: AbstractApp {
 private final class AxWindow {
     let windowId: UInt32
     let ax: AXUIElement
+    // Only accessed on the AX worker, after the size write has completed.
+    var lastScrollingSize: CGSize?
     // periphery:ignore
     private let axSubscriptions: [AxSubscription] // keep subscriptions in memory
 

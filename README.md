@@ -34,7 +34,21 @@ Teach symbols from **Draw to Switch Workspace** or **Draw to Open App** in the m
 
 Workspace transitions skip their snapshot animation when capture or switching is slow, so optional effects do not keep adding delay under load.
 
-Resizing uses a short ease-out animation with neighboring tiles moving together. Reduce Motion skips the animation.
+Tile sizes ease into place together when you resize with a gesture or shortcut, or when OpenTile reflows a layout. This also applies to Scrolling Tiling. Dragging a window edge follows the pointer directly. Reduce Motion skips the animation.
+
+### Scrolling tiling
+
+On one active display, new tiled windows join a horizontal strip in every workspace by default. Hold **Control–Command** and swipe left or right with two fingers. The strip follows the swipe, then settles on a column and focuses its window. Clicking a neighboring window also brings its column into view. OpenTile leaves each app’s title bar and controls in place.
+
+Use **Option–H** and **Option–L** to focus and slide to neighboring columns with the default Vim-style bindings. **Option–J** and **Option–K** move between vertically stacked windows. To toggle the mode from the keyboard, add this binding under `[mode.main.binding]` in your window manager configuration and reload it.
+
+```toml
+alt-shift-slash = 'exec-and-forget open -g -b com.mokshagna.opentile opentile://scrolling-tiling'
+```
+
+Resize the focused tile with **Option–Minus** to shrink it or **Option–Plus** or **Option–Equals** to grow it. In a custom config, bind `alt-minus` to `resize smart -50` and `alt-shift-equal` and `alt-equal` to `resize smart +50`.
+
+Use **Scrolling Tiling** in the OpenTile menu to turn it off for the current workspace until restart. Turning it off restores the previous root layout. Reduce Motion keeps direct scrolling and skips the animated settle. Scrolling works without Screen Recording permission.
 
 Trackpad support is experimental and uses Apple's private `MultitouchSupport` framework. Native macOS gestures may also respond.
 

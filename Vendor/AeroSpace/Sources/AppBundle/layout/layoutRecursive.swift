@@ -3,7 +3,8 @@ import AppKit
 extension Workspace {
     @MainActor
     func layoutWorkspace() async throws {
-        if isEffectivelyEmpty { return }
+        if isEffectivelyEmpty { ScrollingTiles.shared.clear(self); return }
+        reconcileOpenTileScrollingRoot()
         let rect = workspaceMonitor.visibleRectPaddedByOuterGaps
         // If monitors are aligned vertically and the monitor below has smaller width, then macOS may not allow the
         // window on the upper monitor to take full width. rect.height - 1 resolves this problem
@@ -20,7 +21,13 @@ extension TreeNode {
             case .workspace(let workspace):
                 lastAppliedLayoutPhysicalRect = physicalRect
                 lastAppliedLayoutVirtualRect = virtual
-                try await workspace.rootTilingContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
+                let root = workspace.rootTilingContainer
+                if workspace.usesOpenTileScrolling, width > 1, height > 1 {
+                    try await root.layoutScrollingTiles(physicalRect, context)
+                } else {
+                    ScrollingTiles.shared.clear(workspace)
+                    try await root.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
+                }
                 try await workspace.floatingWindowsContainer.layoutRecursive(point, width: width, height: height, virtual: virtual, context)
             case .floatingWindowsContainer(let container):
                 for window in container.children.filterIsInstance(of: Window.self) {
@@ -29,20 +36,33 @@ extension TreeNode {
                     try await window.layoutFloatingWindow(context)
                 }
             case .window(let window):
+                if let strip = context.strip {
+                    if window.windowId != currentlyManipulatedWithMouseWindowId { window.isFullscreen = false }
+                    strip.frames.append(.init(node: window, physical: physicalRect, virtual: virtual))
+                    return
+                }
                 if window.windowId != currentlyManipulatedWithMouseWindowId {
                     lastAppliedLayoutVirtualRect = virtual
                     if window.isFullscreen && window == context.workspace.rootTilingContainer.mostRecentWindowRecursive {
                         lastAppliedLayoutPhysicalRect = nil
                         window.layoutFullscreen(context)
                     } else {
+                        let previous = lastAppliedLayoutPhysicalRect
                         lastAppliedLayoutPhysicalRect = physicalRect
                         window.isFullscreen = false
-                        window.setAxFrame(point, CGSize(width: width, height: height))
+                        if window is MacWindow, context.animateResize,
+                           TileResizeAnimator.shared.animateResize(window.windowId, from: previous?.cgFrame,
+                                                                   to: physicalRect.cgFrame, at: context.time) { return }
+                        window.setAxFrame(point, physicalRect.size)
                     }
                 }
             case .tilingContainer(let container):
-                lastAppliedLayoutPhysicalRect = physicalRect
-                lastAppliedLayoutVirtualRect = virtual
+                if let strip = context.strip {
+                    strip.frames.append(.init(node: container, physical: physicalRect, virtual: virtual))
+                } else {
+                    lastAppliedLayoutPhysicalRect = physicalRect
+                    lastAppliedLayoutVirtualRect = virtual
+                }
                 switch container.layout {
                     case .tiles:
                         try await container.layoutTiles(point, width: width, height: height, virtual: virtual, context)
@@ -59,11 +79,16 @@ extension TreeNode {
 private struct LayoutContext {
     let workspace: Workspace
     let resolvedGaps: ResolvedGaps
+    let time = ProcessInfo.processInfo.systemUptime
+    let animateResize: Bool
+    var strip: ScrollingTileFrames?
 
     @MainActor
     init(_ workspace: Workspace) {
         self.workspace = workspace
         self.resolvedGaps = ResolvedGaps(gaps: config.gaps, monitor: workspace.workspaceMonitor)
+        animateResize = TrayMenuModel.shared.isEnabled && !isLeftMouseButtonDown
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 }
 
@@ -105,6 +130,27 @@ extension Window {
 }
 
 extension TilingContainer {
+    @MainActor
+    fileprivate func layoutScrollingTiles(_ viewport: Rect, _ context: LayoutContext) async throws {
+        lastAppliedLayoutPhysicalRect = viewport
+        lastAppliedLayoutVirtualRect = viewport
+        let weights = children.map { $0.getWeight(.h) }
+        let strip = ScrollingTileFrames()
+        let layout = ScrollingTileLayout(width: viewport.width, weights: weights,
+                                         gap: context.resolvedGaps.inner.get(.h).toDouble())
+        var scrollingContext = context
+        scrollingContext.strip = strip
+
+        for (child, column) in zip(children, layout.columns) {
+            let rect = Rect(topLeftX: viewport.minX + column.lowerBound, topLeftY: viewport.minY,
+                            width: column.upperBound - column.lowerBound, height: viewport.height)
+            try await child.layoutRecursive(rect.topLeftCorner, width: rect.width, height: rect.height,
+                                            virtual: rect, scrollingContext)
+        }
+        ScrollingTiles.shared.install(workspace: context.workspace, viewport: viewport, layout: layout,
+                                      columns: children, frames: strip.frames)
+    }
+
     @MainActor
     fileprivate func layoutTiles(_ point: CGPoint, width: CGFloat, height: CGFloat, virtual: Rect, _ context: LayoutContext) async throws {
         var point = point

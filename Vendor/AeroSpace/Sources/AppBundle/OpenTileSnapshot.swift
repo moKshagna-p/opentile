@@ -60,6 +60,7 @@ public struct OpenTileGestureSnapshot {
     }
     func snapshot(_ window: Window) -> OpenTileSnapshotWindow? {
         guard window.nodeWorkspace === workspace, !window.isFullscreen, !window.isHiddenInCorner,
+              !ScrollingTiles.shared.isParked(window.windowId),
               window.layoutReason == .standard,
               let parent = window.parent as? TilingContainer, parent.layout == .tiles,
               window.parents.compactMap({ $0 as? TilingContainer }).allSatisfy({ $0.layout == .tiles }),

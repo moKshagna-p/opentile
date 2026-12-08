@@ -4,6 +4,25 @@ import Testing
 @testable import AppBundle
 
 struct TileResizeMotionTests {
+    @Test @MainActor func layoutFrameChangesAnimateAnExistingTilesResize() {
+        let animator = TileResizeAnimator()
+        defer { animator.cancelAll() }
+        let before = CGRect(x: 10, y: 20, width: 400, height: 600)
+        let moved = before.offsetBy(dx: 50, dy: 0)
+        let after = CGRect(x: 10, y: 20, width: 600, height: 600)
+        #expect(!animator.animateResize(1, from: nil, to: before, at: 0))
+        #expect(!animator.animateResize(1, from: before, to: moved, at: 0))
+        #expect(animator.animateResize(1, from: before, to: after, at: 0))
+        #expect(animator.animateResize(1, from: after, to: after, at: 0.04))
+
+        let midResize = TileResizeMotion(from: before, to: after, start: 0).frame(at: 0.08)
+        #expect(animator.animateResize(1, from: after, to: before, at: 0.08))
+        animator.tick(at: 0.08, skipAnimation: false) { _, frame in
+            #expect(frame == midResize)
+            return true
+        }
+    }
+
     @Test @MainActor func disabledEngineFinishesAndReconcilesImmediately() {
         let enabled = TrayMenuModel.shared.isEnabled
         TrayMenuModel.shared.isEnabled = false

@@ -9,6 +9,7 @@ func resizedObs(_: AXObserver, ax: AXUIElement, notif: CFString, _: UnsafeMutabl
     let windowId = ax.containingWindowId()
     Task.startUnstructured { @MainActor in
         guard let token: RunSessionGuard = .isServerEnabled else { return }
+        if ScrollingTiles.shared.geometryChanged(windowId, mouseDown: isLeftMouseButtonDown) { return }
         guard let windowId, let window = Window.get(byId: windowId), try await isManipulatedWithMouse(window) else {
             if !TileResizeAnimator.shared.deferRefresh(.ax(notif), for: windowId) {
                 scheduleCancellableCompleteRefreshSession(.ax(notif))

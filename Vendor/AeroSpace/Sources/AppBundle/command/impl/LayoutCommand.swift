@@ -94,6 +94,9 @@ struct LayoutCommand: Command {
         case .tilingContainer(let parent):
             let targetOrientation = targetOrientation ?? parent.orientation
             let targetLayout = targetLayout ?? parent.layout
+            if (targetOrientation != .h || targetLayout != .tiles), let workspace = parent.parent as? Workspace {
+                workspace.useExplicitRootLayout()
+            }
             parent.layout = targetLayout
             parent.changeOrientation(targetOrientation)
             return .succ
