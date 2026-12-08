@@ -231,37 +231,6 @@ struct GestureTests {
     }
 
     @Test
-    func testSwapEveryPairPreservesOtherSlotsAndCanUndo() {
-        for count in 2...12 {
-            for source in 0..<count {
-                for target in 0..<count where source != target {
-                    var slots = Array(0..<count)
-                    let distance = (target - source + count) % count
-                    let commands = SwapPlan(source: source, target: target, distance: distance).commands
-                    func apply(_ command: [String], inverse: Bool = false) {
-                        let index = slots.firstIndex(of: Int(command[2])!)!
-                        let direction = (command.last == "dfs-next" ? 1 : -1) * (inverse ? -1 : 1)
-                        slots.swapAt(index, (index + direction + count) % count)
-                    }
-                    for command in commands { apply(command) }
-                    var expected = Array(0..<count)
-                    expected.swapAt(source, target)
-                    #expect((slots) == (expected))
-                    for command in commands.reversed() { apply(command, inverse: true) }
-                    #expect((slots) == (Array(0..<count)))
-                    // Every partial success can be undone, including before endpoint restoration.
-                    for prefix in 0...commands.count {
-                        for command in commands.prefix(prefix) { apply(command) }
-                        for command in commands.prefix(prefix).reversed() { apply(command, inverse: true) }
-                        #expect((slots) == (Array(0..<count)))
-                    }
-                }
-            }
-        }
-        #expect((SwapPlan(source: 1, target: 1, distance: 0).commands) == ([]))
-    }
-
-    @Test
     func pointerMovementSkipsLoneFingerFramesButKeepsTouchBoundaries() {
         var gate = TouchFrameGate()
         var reads = 0

@@ -68,6 +68,17 @@ struct WorkspaceDrawingTests {
         }
     }
     @Test
+    func overflowingStrokeIsIgnoredWhenMatchingValidSymbols() {
+        let large = Double.greatestFiniteMagnitude
+        let invalid = [[-large, large, 0, 1, 2].map { DrawingPoint(x: $0, y: 0) }]
+        let valid = [line(.init(x: 0.1, y: 0.2), .init(x: 0.9, y: 0.2))]
+        #expect(!WorkspaceMatcher.isValid(invalid))
+        #expect(WorkspaceMatcher.match(valid, symbols: [
+            .init(workspace: "invalid", strokes: invalid),
+            .init(workspace: "valid", strokes: valid)
+        ]) == "valid")
+    }
+    @Test
     func testHandwritingProportionsAndStrokeDirection() {
         let original = [line(.init(x: 0.1, y: 0.1), .init(x: 0.1, y: 0.8)),
                         line(.init(x: 0.1, y: 0.1), .init(x: 0.6, y: 0.1))]

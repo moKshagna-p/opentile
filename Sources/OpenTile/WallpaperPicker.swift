@@ -40,7 +40,9 @@ enum WallpaperPickerStyle {
     private var generation = 0
     private var scanTask: Task<[WallpaperEntry], Never>?
     private var applyTask: Task<Void, Never>?
-    private lazy var thumbnails = WallpaperThumbnails { [weak self] in self?.render() }
+    private lazy var thumbnails = WallpaperThumbnails { [weak self] url, image in
+        self?.carousel?.updateThumbnail(image, at: url)
+    }
     private var hotKey: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     var onStatus: ((String) -> Void)?
@@ -268,8 +270,14 @@ private final class WallpaperPanel: NSPanel {
 /// Omarchy-inspired carousel: expanded center image surrounded by overlapping slanted slices.
 private final class WallpaperCarousel: NSView {
     private var cards: [URL: WallpaperCard] = [:]
-    static func visibleIndices(count: Int, selected: Int) -> [Int] {
-        (0..<count).filter { abs($0 - selected) <= 6 }
+    static func visibleIndices(count: Int, selected: Int) -> Range<Int> {
+        max(0, selected - 6)..<min(count, selected + 7)
+    }
+
+    func updateThumbnail(_ image: NSImage, at url: URL) {
+        guard let card = cards[url] else { return }
+        card.image = image
+        card.needsDisplay = true
     }
 
     func display(entries: [WallpaperEntry], selected: Int, image: (WallpaperEntry) -> NSImage?, select: @escaping (Int) -> Void) {
@@ -287,7 +295,7 @@ private final class WallpaperCarousel: NSView {
                 let existing = cards[entry.url]
                 let card = existing ?? WallpaperCard()
                 if existing == nil { cards[entry.url] = card; addSubview(card) }
-                card.image = image(entry)
+                card.image = image(entry) ?? card.image
                 card.isSelected = index == selected
                 card.onClick = { select(index) }
                 card.setAccessibilityElement(true)

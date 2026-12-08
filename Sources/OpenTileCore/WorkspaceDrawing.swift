@@ -58,26 +58,30 @@ public enum WorkspaceMatcher {
         }
         guard count >= 5 else { return nil }
         let scale = max(maxX - minX, maxY - minY)
-        guard scale >= 0.06 else { return nil }
-        var segments: [(DrawingPoint, DrawingPoint, Double)] = []
+        guard scale.isFinite, scale >= 0.06 else { return nil }
+        var segments: [(stroke: Int, end: Int, length: Double)] = []
         segments.reserveCapacity(count)
-        for stroke in strokes where stroke.count > 1 {
+        var total = 0.0
+        for (index, stroke) in strokes.enumerated() where stroke.count > 1 {
             for i in 1..<stroke.count {
                 let length = distance(stroke[i-1], stroke[i])
-                if length > 0 { segments.append((stroke[i-1], stroke[i], length)) }
+                if length > 0 {
+                    segments.append((index, i, length))
+                    total += length
+                }
             }
         }
-        let total = segments.reduce(0) { $0 + $1.2 }
-        guard total >= 0.1, !segments.isEmpty else { return nil }
+        guard total.isFinite, total >= 0.1 else { return nil }
         var result: [DrawingPoint] = []
         result.reserveCapacity(64)
         var index = 0, offset = 0.0
         for sample in 0..<64 {
-            let target = total * Double(sample) / 63
-            while index < segments.count - 1 && offset + segments[index].2 < target {
-                offset += segments[index].2; index += 1
+            let target = total * (Double(sample) / 63)
+            while index < segments.count - 1 && offset + segments[index].length < target {
+                offset += segments[index].length; index += 1
             }
-            let (a, b, length) = segments[index]
+            let (stroke, end, length) = segments[index]
+            let a = strokes[stroke][end - 1], b = strokes[stroke][end]
             let t = min(1, max(0, (target - offset) / length))
             result.append(.init(x: (a.x + (b.x-a.x)*t-minX)/scale,
                                 y: (a.y + (b.y-a.y)*t-minY)/scale))
@@ -89,14 +93,25 @@ public enum WorkspaceMatcher {
         let centerY = result.reduce(0) { $0 + $1.y } / Double(result.count)
         let width = max((maxX - minX) / scale, 0.5)
         let height = max((maxY - minY) / scale, 0.5)
-        return result.map { .init(x: ($0.x - centerX) / width,
-                                  y: ($0.y - centerY) / height) }
+        for i in result.indices {
+            result[i].x = (result[i].x - centerX) / width
+            result[i].y = (result[i].y - centerY) / height
+        }
+        return result
     }
     public static func isValid(_ strokes: [[DrawingPoint]]) -> Bool { normalized(strokes) != nil }
     public static func match(_ strokes: [[DrawingPoint]], symbols: [WorkspaceSymbol]) -> String? {
         guard let input = normalized(strokes) else { return nil }
         func directed(_ a: [DrawingPoint], _ b: [DrawingPoint]) -> Double {
-            a.reduce(0) { sum, point in sum + b.lazy.map { distance(point, $0) }.min()! } / Double(a.count)
+            a.reduce(0) { sum, point in
+                // Squared distance preserves the nearest point for these normalized coordinates.
+                var nearestSquared = Double.infinity
+                for candidate in b {
+                    let dx = point.x - candidate.x, dy = point.y - candidate.y
+                    nearestSquared = min(nearestSquared, dx * dx + dy * dy)
+                }
+                return sum + nearestSquared.squareRoot()
+            } / Double(a.count)
         }
         var scores: [String: Double] = [:]
         for symbol in symbols {

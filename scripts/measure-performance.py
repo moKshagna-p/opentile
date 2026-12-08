@@ -8,36 +8,29 @@ Run the same release build three times, changing --scenario and app state:
 Pause gestures for paused; enable and leave the trackpad untouched for idle;
 repeat move/resize/draw gestures for gestures. Defaults to 60 seconds. Keep the
 same apps, power source and display setup between runs. CPU is interval CPU time
-as a percentage of one core; RSS is resident memory, not total allocation.
+as a percentage of one core. RSS is resident memory; physical footprint is
+macOS's accounting of memory charged to the process, including compressed memory.
 This measures the specified process, not unrelated apps or battery consumption.
 """
 import argparse
 import csv
-import subprocess
+import ctypes
 import sys
 import time
 
 
-def cpu_seconds(value):
-    days, sep, clock = value.partition('-')
-    if not sep:
-        clock, days = days, '0'
-    fields = [float(part) for part in clock.split(':')]
-    total = 0.0
-    for part in fields:
-        total = total * 60 + part
-    return int(days) * 86400 + total
+class RusageInfo(ctypes.Structure):
+    """macOS <sys/resource.h> rusage_info_v0."""
+    _fields_ = [('uuid', ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64) for name in (
+            'user_time', 'system_time', 'idle_wakeups', 'interrupt_wakeups', 'pageins',
+            'wired_bytes', 'resident_bytes', 'footprint_bytes', 'started', 'exited',
+        )
+    ]
 
 
-def sample(pid):
-    result = subprocess.run(
-        ['/bin/ps', '-p', str(pid), '-o', 'time=', '-o', 'rss='],
-        capture_output=True, text=True, check=False,
-    )
-    fields = result.stdout.split()
-    if result.returncode or len(fields) != 2:
-        raise RuntimeError('Target process exited or cannot be sampled')
-    return time.monotonic(), cpu_seconds(fields[0]), int(fields[1]) / 1024
+class MachTimebase(ctypes.Structure):
+    _fields_ = [('numer', ctypes.c_uint32), ('denom', ctypes.c_uint32)]
 
 
 def main():
@@ -47,19 +40,39 @@ def main():
     parser.add_argument('--duration', type=float, default=60)
     parser.add_argument('--interval', type=float, default=1)
     args = parser.parse_args()
-    if args.pid <= 0 or not (0 < args.interval <= args.duration < float('inf')):
-        parser.error('Use a positive PID and 0 < interval <= duration < infinity')
-    previous = sample(args.pid)
-    start = previous[0]
+    if not (0 < args.pid < 2**31) or not (0 < args.interval <= args.duration < float('inf')):
+        parser.error('Use a positive 32-bit PID and 0 < interval <= duration < infinity')
+    if sys.platform != 'darwin':
+        parser.error('Sampling requires macOS')
+    lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+    lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(RusageInfo)]
+    lib.mach_timebase_info.argtypes = [ctypes.POINTER(MachTimebase)]
+    timebase = MachTimebase()
+    if lib.mach_timebase_info(ctypes.byref(timebase)) != 0:
+        raise RuntimeError('Cannot read Mach timebase')
+    seconds_per_tick = timebase.numer / timebase.denom / 1e9
+    usage = RusageInfo()
+
+    def sample():
+        if lib.proc_pid_rusage(args.pid, 0, ctypes.byref(usage)) != 0 or usage.exited:
+            raise RuntimeError('Target process exited or cannot be sampled')
+        return time.monotonic(), usage.user_time + usage.system_time
+
+    previous_time, previous_cpu = sample()
+    identity = usage.started
+    start = previous_time
     writer = csv.writer(sys.stdout)
-    writer.writerow(['scenario', 'elapsed_seconds', 'cpu_percent_one_core', 'rss_mib'])
-    while previous[0] - start < args.duration:
-        time.sleep(min(args.interval, max(0, args.duration - (previous[0] - start))))
-        current = sample(args.pid)
-        cpu = max(0, current[1] - previous[1]) / (current[0] - previous[0]) * 100
-        writer.writerow([args.scenario, f'{current[0] - start:.3f}', f'{cpu:.3f}', f'{current[2]:.3f}'])
+    writer.writerow(['scenario', 'elapsed_seconds', 'cpu_percent_one_core', 'rss_mib', 'physical_footprint_mib'])
+    while previous_time - start < args.duration:
+        time.sleep(min(args.interval, args.duration - (previous_time - start)))
+        current_time, current_cpu = sample()
+        if usage.started != identity or current_cpu < previous_cpu:
+            raise RuntimeError('Target process changed during sampling')
+        cpu = (current_cpu - previous_cpu) * seconds_per_tick / (current_time - previous_time) * 100
+        writer.writerow([args.scenario, f'{current_time - start:.3f}', f'{cpu:.3f}',
+                         f'{usage.resident_bytes / 2**20:.3f}', f'{usage.footprint_bytes / 2**20:.3f}'])
         sys.stdout.flush()
-        previous = current
+        previous_time, previous_cpu = current_time, current_cpu
 
 
 if __name__ == '__main__':

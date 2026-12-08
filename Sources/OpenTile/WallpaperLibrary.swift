@@ -65,7 +65,7 @@ enum WallpaperLibrary {
             generator.maximumSize = CGSize(width: maxPixels, height: maxPixels)
             return try generator.copyCGImage(at: .zero, actualTime: nil)
         }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,

@@ -25,7 +25,6 @@ final class PhonePad: NSObject {
     private var lastTouchFrame = 0.0
     private var acceptedAt = 0.0
     private var pendingWrites = 0
-    private var key: SymmetricKey?
     private var epoch = UUID()
     private var panel: NSPanel?
     private var stopItem: NSMenuItem?
@@ -73,7 +72,6 @@ final class PhonePad: NSObject {
         let token = UUID()
         epoch = token
         let newKey = SymmetricKey(size: .bits256)
-        key = newKey
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = true
         options.maximumMessageSize = 24_576
@@ -222,7 +220,6 @@ final class PhonePad: NSObject {
         listener?.cancel()
         listener = nil
         if let connection { disconnect(connection) }
-        key = nil
         panel?.orderOut(nil)
         panel = nil
         stopItem?.isEnabled = false

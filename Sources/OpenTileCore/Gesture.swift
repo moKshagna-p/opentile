@@ -165,13 +165,3 @@ public enum DropAction: Equatable {
         }
     }
 }
-
-/// Exchange the endpoints of a forward DFS path, restoring every intermediate slot.
-public struct SwapPlan {
-    public let commands: [[String]]
-    public init(source: Int, target: Int, distance: Int) {
-        guard source != target, distance > 0 else { commands = []; return }
-        commands = Array(repeating: ["swap", "--window-id", "\(source)", "--wrap-around", "dfs-next"], count: distance)
-            + Array(repeating: ["swap", "--window-id", "\(target)", "--wrap-around", "dfs-prev"], count: distance - 1)
-    }
-}

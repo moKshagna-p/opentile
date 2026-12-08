@@ -4,7 +4,7 @@ import AppKit
     private let cache: NSCache<NSURL, NSImage>
     private let queue: OperationQueue
     private let decode: @Sendable (URL) -> CGImage?
-    private let onChange: () -> Void
+    private let onChange: (URL, NSImage) -> Void
     private var pending: [URL: BlockOperation] = [:]
     private var failed = Set<URL>()
     private var visible = Set<URL>()
@@ -12,14 +12,14 @@ import AppKit
     init(queue: OperationQueue = OperationQueue(),
          cache: NSCache<NSURL, NSImage> = NSCache(),
          decode: @escaping @Sendable (URL) -> CGImage? = { try? WallpaperLibrary.image(at: $0, maxPixels: 1000) },
-         onChange: @escaping () -> Void) {
+         onChange: @escaping (URL, NSImage) -> Void) {
         self.queue = queue
         self.cache = cache
         self.decode = decode
         self.onChange = onChange
         queue.maxConcurrentOperationCount = 2
         queue.qualityOfService = .userInitiated
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.totalCostLimit = 32 * 1024 * 1024
     }
 
     func image(at url: URL) -> NSImage? { cache.object(forKey: url as NSURL) }
@@ -39,15 +39,18 @@ import AppKit
             operation.queuePriority = url == selected ? .veryHigh : .normal
             let decode = decode
             operation.addExecutionBlock { [weak self, weak operation] in
-                let image = decode(url)
+                let image = autoreleasepool { decode(url) }
                 DispatchQueue.main.async {
                     guard let self, let operation, self.pending[url] === operation else { return }
                     self.pending.removeValue(forKey: url)
-                    if let image {
-                        self.cache.setObject(NSImage(cgImage: image, size: .zero), forKey: url as NSURL,
-                                             cost: image.bytesPerRow * image.height)
-                    } else { self.failed.insert(url) }
-                    if self.visible.contains(url) { self.onChange() }
+                    guard let image else {
+                        self.failed.insert(url)
+                        return
+                    }
+                    let thumbnail = NSImage(cgImage: image, size: .zero)
+                    thumbnail.cacheMode = .never
+                    self.cache.setObject(thumbnail, forKey: url as NSURL, cost: image.bytesPerRow * image.height)
+                    if self.visible.contains(url) { self.onChange(url, thumbnail) }
                 }
             }
             pending[url] = operation

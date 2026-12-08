@@ -15,11 +15,15 @@ private final class ThumbnailDecoder: @unchecked Sendable {
     let release = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private let blocked: Set<URL>
+    private let fails: Bool
     private var decoded: [URL] = []
     private var active = 0
     private var peak = 0
 
-    init(blocked: Set<URL> = []) { self.blocked = blocked }
+    init(blocked: Set<URL> = [], fails: Bool = false) {
+        self.blocked = blocked
+        self.fails = fails
+    }
 
     func decode(_ url: URL) -> CGImage? {
         lock.withLock {
@@ -32,6 +36,7 @@ private final class ThumbnailDecoder: @unchecked Sendable {
             _ = release.wait(timeout: .now() + 10)
         }
         defer { lock.withLock { active -= 1 } }
+        guard !fails else { return nil }
         return CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
     }
@@ -63,8 +68,10 @@ struct WallpaperThumbnailTests {
         let current = urls("current")
         let decoder = ThumbnailDecoder(blocked: Set(old.prefix(2)))
         let queue = OperationQueue()
-        var renders = 0
-        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) { renders += 1 }
+        var rendered: [URL] = []
+        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) { url, _ in
+            rendered.append(url)
+        }
         defer { decoder.release.signal(); decoder.release.signal(); thumbnails.reset() }
         thumbnails.update(visible: old, selected: old[0])
         #expect(await waitForWorkers(decoder))
@@ -76,11 +83,12 @@ struct WallpaperThumbnailTests {
 
         let obsolete = decoder.calls.filter { old.contains($0) }.count
         let currentOrder = decoder.calls.filter { current.contains($0) }
-        print("Thumbnail workload: obsolete decodes=\(obsolete), selected rank=\((currentOrder.firstIndex(of: current[6]) ?? -1) + 1), renders=\(renders), peak workers=\(decoder.maxActive)")
+        print("Thumbnail workload: obsolete decodes=\(obsolete), selected rank=\((currentOrder.firstIndex(of: current[6]) ?? -1) + 1), renders=\(rendered.count), peak workers=\(decoder.maxActive)")
         #expect(obsolete == 2)
         #expect(currentOrder.first == current[6])
         #expect(currentOrder.count == current.count)
-        #expect(renders == current.count)
+        #expect(rendered.count == current.count)
+        #expect(Set(rendered) == Set(current))
         #expect(decoder.maxActive == 2)
         #expect(thumbnails.image(at: old[0]) != nil)
         #expect(current.allSatisfy { thumbnails.image(at: $0) != nil })
@@ -93,7 +101,7 @@ struct WallpaperThumbnailTests {
         let entries = urls("selection")
         let decoder = ThumbnailDecoder(blocked: Set(entries.prefix(2)))
         let queue = OperationQueue()
-        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) {}
+        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) { _, _ in }
         defer { decoder.release.signal(); decoder.release.signal(); thumbnails.reset() }
         thumbnails.update(visible: entries, selected: entries[0])
         #expect(await waitForWorkers(decoder))
@@ -110,7 +118,7 @@ struct WallpaperThumbnailTests {
         let entries = urls("revisit")
         let decoder = ThumbnailDecoder(blocked: Set(entries.prefix(2)))
         let queue = OperationQueue()
-        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) {}
+        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) { _, _ in }
         defer { decoder.release.signal(); decoder.release.signal(); thumbnails.reset() }
         thumbnails.update(visible: entries, selected: entries[0])
         #expect(await waitForWorkers(decoder))
@@ -130,7 +138,7 @@ struct WallpaperThumbnailTests {
         let decoder = ThumbnailDecoder(blocked: [url])
         let queue = OperationQueue()
         var renders = 0
-        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) { renders += 1 }
+        let thumbnails = WallpaperThumbnails(queue: queue, cache: RetainedThumbnails(), decode: decoder.decode) { _, _ in renders += 1 }
         defer { decoder.release.signal(); decoder.release.signal(); thumbnails.reset() }
         thumbnails.update(visible: [url], selected: url)
         #expect(await waitForWorkers(decoder, count: 1))
@@ -149,19 +157,21 @@ struct WallpaperThumbnailTests {
 
     @Test @MainActor func failedDecodeRetriesOnlyAfterReset() async {
         let url = urls("missing", count: 1)[0]
+        let decoder = ThumbnailDecoder(fails: true)
         let queue = OperationQueue()
         var renders = 0
-        let thumbnails = WallpaperThumbnails(queue: queue, decode: { _ in nil }) { renders += 1 }
+        let thumbnails = WallpaperThumbnails(queue: queue, decode: decoder.decode) { _, _ in renders += 1 }
         thumbnails.update(visible: [url], selected: url)
         await finish(queue)
         thumbnails.update(visible: [url], selected: url)
         await finish(queue)
-        #expect(renders == 1)
+        #expect(decoder.calls == [url])
         #expect(thumbnails.image(at: url) == nil)
         thumbnails.reset()
         thumbnails.update(visible: [url], selected: url)
         await finish(queue)
-        #expect(renders == 2)
+        #expect(decoder.calls == [url, url])
+        #expect(renders == 0)
     }
 
     @Test @MainActor func evictedThumbnailCanBeDecodedAgain() async {
@@ -169,7 +179,7 @@ struct WallpaperThumbnailTests {
         let decoder = ThumbnailDecoder()
         let queue = OperationQueue()
         let cache = RetainedThumbnails()
-        let thumbnails = WallpaperThumbnails(queue: queue, cache: cache, decode: decoder.decode) {}
+        let thumbnails = WallpaperThumbnails(queue: queue, cache: cache, decode: decoder.decode) { _, _ in }
         defer { thumbnails.reset() }
         thumbnails.update(visible: [url], selected: url)
         await finish(queue)
