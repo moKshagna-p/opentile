@@ -4,6 +4,34 @@ import Testing
 @testable import OpenTile
 
 struct SplitMenuBarTests {
+    @Test @MainActor func revealedSystemMenuBarOnlyCoversItsOwnDisplay() {
+        let menuLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+        let bounds = ["X": 1000, "Y": 192, "Width": 800, "Height": 38]
+        let agent: [String: Any] = [kCGWindowOwnerName as String: "MenuBarAgent", kCGWindowLayer as String: menuLevel + 1,
+                                    kCGWindowBounds as String: bounds]
+        let menubar: [String: Any] = [kCGWindowOwnerName as String: "Window Server", kCGWindowLayer as String: menuLevel,
+                                      kCGWindowBounds as String: bounds]
+        #expect(SplitMenuBar.revealedSystemMenuBarFrames(in: [agent], primaryTop: 800).isEmpty)
+
+        let frames = SplitMenuBar.revealedSystemMenuBarFrames(in: [agent, menubar], primaryTop: 800)
+        #expect(frames == [CGRect(x: 1000, y: 570, width: 800, height: 38)])
+        let primaryStrip = CGRect(x: 0, y: 772, width: 1000, height: 28)
+        let secondaryStrip = CGRect(x: 1000, y: 572, width: 800, height: 28)
+        #expect(!frames.contains { $0.intersects(primaryStrip) })
+        #expect(frames.contains { $0.intersects(secondaryStrip) })
+    }
+
+    @Test @MainActor func barStripCoversTopEdgeNotchGapButNotBelowBar() {
+        let screen = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        #expect(SplitMenuBar.pointerInBarStrip(NSPoint(x: 500, y: 800), in: [screen])) // pinned to top edge
+        #expect(SplitMenuBar.pointerInBarStrip(NSPoint(x: 500, y: 772), in: [screen])) // on the bar
+        #expect(!SplitMenuBar.pointerInBarStrip(NSPoint(x: 500, y: 769), in: [screen])) // below the bar
+        #expect(!SplitMenuBar.pointerInBarStrip(NSPoint(x: 500, y: 400), in: [screen]))
+        let second = CGRect(x: 1000, y: 0, width: 800, height: 600)
+        #expect(SplitMenuBar.pointerInBarStrip(NSPoint(x: 1400, y: 600), in: [screen, second]))
+        #expect(!SplitMenuBar.pointerInBarStrip(NSPoint(x: 1400, y: 800), in: [screen, second]))
+    }
+
     @Test func accentHexParsesAndRejectsJunk() throws {
         let violet = try #require(SplitBarStyle.color(hex: "#B576D8"))
         #expect(abs(violet.redComponent - 0xB5 / 255.0) < 0.001)

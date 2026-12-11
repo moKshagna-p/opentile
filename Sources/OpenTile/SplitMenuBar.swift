@@ -574,6 +574,9 @@ final class WorkspaceBarButton: NSButton {
         set { UserDefaults.standard.set(newValue, forKey: "pomodoroSound") }
     }
     private var pomodoroTimer: Timer?
+    private var menuBarWatch: Timer?
+    private var mouseMonitors: [Any] = []
+    private var systemMenuBarFrames: [CGRect] = []
     private var pomodoroButtons: [SplitBarStatusButton] = []
     private var network: NWPathMonitor?
     private var powerSource: CFRunLoopSource?
@@ -651,6 +654,15 @@ final class WorkspaceBarButton: NSButton {
         guard !running else { return }
         running = true
         sleeping = false
+        let pointerEvents: NSEvent.EventTypeMask = [.mouseMoved, .scrollWheel]
+        let global = NSEvent.addGlobalMonitorForEvents(matching: pointerEvents) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchSystemMenuBarIfNeeded() }
+        }
+        let local = NSEvent.addLocalMonitorForEvents(matching: pointerEvents) { [weak self] event in
+            MainActor.assumeIsolated { self?.watchSystemMenuBarIfNeeded() }
+            return event
+        }
+        mouseMonitors = [global, local].compactMap { $0 }
         setOpenTileBarHeight(28)
         subscription = TrayMenuModel.shared.$openTileBar.compactMap { $0 }.removeDuplicates().sink { [weak self] state in
             self?.state = state
@@ -659,8 +671,9 @@ final class WorkspaceBarButton: NSButton {
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification) { $0.rebuild() }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.willSleepNotification) {
             $0.sleeping = true
+            $0.stopSystemMenuBarWatch()
             $0.stopStatus()
-            $0.panels.forEach { $0.left.orderOut(nil); $0.right.orderOut(nil) }
+            $0.updatePanelVisibility()
         }
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification) {
             $0.sleeping = false
@@ -673,6 +686,10 @@ final class WorkspaceBarButton: NSButton {
 
     func stop() {
         running = false
+        mouseMonitors.forEach { NSEvent.removeMonitor($0) }
+        mouseMonitors.removeAll()
+        stopSystemMenuBarWatch()
+        systemMenuBarFrames.removeAll()
         subscription = nil
         stopStatus()
         observers.forEach { $0.0.removeObserver($0.1) }
@@ -691,6 +708,7 @@ final class WorkspaceBarButton: NSButton {
     }
 
     private func rebuild() {
+        guard !sleeping else { return }
         renderedStatus = nil
         codexButtons.forEach { $0.closeDetails() }
         codexButtons.removeAll()
@@ -700,15 +718,14 @@ final class WorkspaceBarButton: NSButton {
                                         rightSafeArea: screen.auxiliaryTopRightArea)
             return (makePanel(frames.left), makePanel(frames.right))
         }
+        updateSystemMenuBarOverlap()
         renderWorkspaces()
         renderStatus()
     }
 
     private func makePanel(_ frame: CGRect) -> BarPanel {
         let panel = BarPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        // macOS 27 keeps a full-width MenuBarAgent window at the status-bar level even
-        // when the menu bar auto-hides; anything lower loses every click to it.
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.level = Self.barLevel
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenNone]
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -716,8 +733,82 @@ final class WorkspaceBarButton: NSButton {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.animationBehavior = .none
+        panel.acceptsMouseMovedEvents = true
         panel.contentView = SplitBarSurface(frame: panel.contentView!.bounds)
         return panel
+    }
+
+    // macOS 27 keeps a full-width MenuBarAgent window at the status-bar level even
+    // when the menu bar auto-hides; anything lower loses every click to it.
+    private static let barLevel = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+
+    /// Convert the revealed menu bar's Window Server bounds to AppKit screen coordinates.
+    static func revealedSystemMenuBarFrames(in windows: [[String: Any]], primaryTop: CGFloat) -> [CGRect] {
+        windows.compactMap { window in
+            guard window[kCGWindowOwnerName as String] as? String == "Window Server",
+                  window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)),
+                  let dictionary = window[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
+                  !bounds.isEmpty else { return nil }
+            return CGRect(x: bounds.minX, y: primaryTop - bounds.maxY, width: bounds.width, height: bounds.height)
+        }
+    }
+
+    /// The top strip plus the edge pixel itself, where the pointer rests while the
+    /// auto-hidden menu bar reveals (`NSRect.contains` excludes `maxY`). Covers the
+    /// notch gap between the panels, where the pointer can sit with no panel under it.
+    static func pointerInBarStrip(_ point: NSPoint, in screens: [CGRect]) -> Bool {
+        screens.contains {
+            point.x >= $0.minX && point.x <= $0.maxX && point.y >= $0.maxY - 30 && point.y <= $0.maxY
+        }
+    }
+
+    private func watchSystemMenuBarIfNeeded() {
+        guard running, !sleeping, menuBarWatch == nil,
+              Self.pointerInBarStrip(NSEvent.mouseLocation, in: NSScreen.screens.map(\.frame)) else { return }
+        updateSystemMenuBarOverlap()
+    }
+
+    private func updateSystemMenuBarOverlap() {
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { stopSystemMenuBarWatch(); return }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        let revealedFrames = Self.revealedSystemMenuBarFrames(in: windows, primaryTop: primary.frame.maxY)
+        if systemMenuBarFrames != revealedFrames {
+            systemMenuBarFrames = revealedFrames
+            updatePanelVisibility()
+        }
+
+        let nearTop = Self.pointerInBarStrip(NSEvent.mouseLocation, in: screens.map(\.frame))
+        if !nearTop && revealedFrames.isEmpty {
+            stopSystemMenuBarWatch()
+        } else if menuBarWatch == nil {
+            // The native bar animates in after the pointer reaches the edge.
+            let watch = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateSystemMenuBarOverlap() }
+            }
+            watch.tolerance = 0.01
+            RunLoop.main.add(watch, forMode: .common)
+            menuBarWatch = watch
+        }
+    }
+
+    private func stopSystemMenuBarWatch() {
+        menuBarWatch?.invalidate()
+        menuBarWatch = nil
+    }
+
+    private func updatePanelVisibility() {
+        for (index, pair) in panels.enumerated() {
+            let strip = pair.left.frame.union(pair.right.frame)
+            let covered = systemMenuBarFrames.contains { $0.intersects(strip) }
+            let visible = !sleeping && !covered && state?.fullscreenScreenIndices.contains(index + 1) != true
+            for panel in [pair.left, pair.right] where panel.isVisible != visible {
+                if visible { panel.orderFrontRegardless() }
+                else { panel.orderOut(nil) }
+            }
+        }
     }
 
     private func button(_ title: String, symbol: String? = nil, action: Selector) -> SplitBarStatusButton {
@@ -740,10 +831,7 @@ final class WorkspaceBarButton: NSButton {
             appIcons[path] = NSWorkspace.shared.icon(forFile: path)
         }
         codexButtons.removeAll()
-        for (index, pair) in panels.enumerated() {
-            let hidden = sleeping || state?.fullscreenScreenIndices.contains(index + 1) == true
-            if hidden { pair.left.orderOut(nil); pair.right.orderOut(nil) }
-            else { pair.left.orderFrontRegardless(); pair.right.orderFrontRegardless() }
+        for pair in panels {
             let container = pair.left.contentView!
             let scroll = (container.subviews.first { $0 is NSScrollView } as? NSScrollView) ?? {
                 let view = NSScrollView(frame: container.bounds)
@@ -771,6 +859,7 @@ final class WorkspaceBarButton: NSButton {
                 usage.removeFromSuperview()
             }
         }
+        updatePanelVisibility()
     }
 
     @objc private func workspaceClicked(_ sender: NSButton) {
